@@ -1,0 +1,276 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage[scheme=plain]{ctex}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{microtype}
+
+\hypersetup{colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,citecolor=blue!60!black}
+\setlist{itemsep=2pt,topsep=3pt,parsep=1pt}
+\linespread{1.15}
+
+\title{\textbf{Thinking in Diffusion Latents: DiffThink-ZH (Non-CoT Fast/Slow Thinking)\\and Bidirectional Weak-Side Margin Learning}\\[6pt]
+\large \textit{(Formerly miniDiffusion-ZH; all model-generated sample outputs are preserved verbatim in original Chinese)}}
+\author{\textbf{Mingge Zhang (张铭戈)}\\{\small Filtered Public Simplified Chinese Corpora $\cdot$ Zero External Weights $\cdot$ Single RTX 5060 (8GB)}}
+\date{December 31, 2026 (\texttt{v5.0 Astra-Audited})}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mainstream reasoning models rely on DeepSeek-R1 style explicit chains of thought (\texttt{<think>} / CoT), unrolling long discrete token monologues before answering. Across 6 short prompts in our arena, \texttt{Qwythos-9B} (\texttt{enable\_thinking=True}) spent \textbf{4,470 \texttt{<think>} tokens (295.6s generation + 2.5s load = 298.1s total)} to emit only \textbf{96 final output tokens (46.6$\times$} think-to-final ratio)---including \textbf{450 think / 7 final (64.3$\times$)} on 2-hop \texttt{Q4} and \textbf{1,005 think / 28 final (35.9$\times$)} on continuation \texttt{Q3}. We present \textbf{DiffThink-ZH} (formerly \texttt{miniDiffusion-ZH}), a \textbf{non-CoT fast/slow-thinking framework}: \textbf{latent diffusion handles slow-thinking (System 2, validated on 24M), Bidirectional Weak-Side Margin (BWSM) internalizes fast-thinking role intuition (System 1, validated on 65.85M), and \texttt{SQLite + B0} handles exact given-field fidelity}.
+
+Trained from scratch on a single RTX 5060 (8GB) with zero external pretrained weights, \texttt{16$\times$128 MMDiT Flow} performs 20-step Heun ODE denoising (\texttt{0029} shuffle test: \textbf{\texttt{shuf\_z\_delta=+1.1152}}; \texttt{0030} raises keyword hit rate from \textbf{0.78\% to 13.28\%} [+12.50pp, $\sim$17.0$\times$] without text bypass); \texttt{B0} achieves \textbf{604/604} char-exact field fidelity (\textbf{30/30} rare chars, \textbf{12/12} \texttt{SQLite} unit tests); and \textbf{BWSM} optimizes \textbf{R11} (internal ID: \textbf{65.85M}, \textbf{12k} vocab, \textbf{998.7M} unique corpus tokens, $\sim$\textbf{1.0B}).
+
+Our core contribution explains \textbf{why a compact model reading $\sim$1B tokens still swaps roles---and how targeted diagnosis fixes it}: (1) \texttt{0034--0037} bottleneck decomposition (\texttt{First@1=7/40 $\to$ Oracle@5=36/40}; proxy \texttt{EnergyMLP=86.6\%} vs.\ \textbf{37.5\%} blind) led to \texttt{0040--0049} corpus audits (72\% first-person, 1.5\% dual third-person, 4 natural \texttt{lend} pairs in 250k articles, \texttt{rr=0.0000} saturation, 78.6\% apology bleed); (2) \textbf{BWSM} improves weak-side margin (\texttt{0049-C}: \textbf{median\_mmin=$-$2.317, lend=7/8, unb=36/40}) while exposing a \textbf{5.6--8.7pp} OOD \texttt{CLUEWSC2020\_dev} trade-off vs.\ \texttt{MiniMind2}; (3) on case study \texttt{Q4}, \textbf{65.85M \texttt{0049-C}} answers ``是小枫。'' with \textbf{0 explicit \texttt{<think>} tokens} (note: zero explicit thinking tokens $\neq$ zero compute, as sampling, reranking, and Flow iterations carry compute cost).
+\end{abstract}
+
+\section{Introduction: Why 65.85M Can Solve a 9B Blind Spot}
+Is DeepSeek-R1 style token-chain CoT the only way to make language models ``think before writing''? For an ultra-compact model (\textbf{24M--65.85M} parameters) trained from scratch on a single 8GB GPU, unrolling hundreds of visible \texttt{<think>} tokens is both prohibitively costly and prone to drift or truncation.
+
+\textbf{DiffThink-ZH} tests a different hypothesis: \textbf{if we move ``thinking'' out of the visible vocabulary---using continuous latent diffusion for global planning, deterministic lookup for exact facts, and counterfactual Margin to internalize role bindings---can a 65.85M model spend zero thinking tokens, adapt output length naturally, and solve explicit multi-hop questions where a non-thinking 9B model fails?}
+
+\textbf{Contributions (ordered by significance):} (1) a \textbf{non-CoT hybrid diffusion thinking paradigm} (\S\ref{sec:thinking}) replacing verbose \texttt{<think>} traces with latent flow denoising, external lookup, and internalized role binding; (2) empirical evidence of \textbf{adaptive verbosity} and \textbf{zero-think efficiency} (\S\ref{sec:length}) against \texttt{Qwythos-9B}'s \textbf{46.6$\times$} thinking-token overhead; and (3) categorized verbatim Chinese evaluation (\S\ref{sec:qual}), deferred training/ablation recipes (\S\ref{sec:train}), and six candid engineering pitfalls (\S\ref{sec:pitfalls}).
+
+\noindent\textbf{Notation:} \texttt{00xx} labels denote sequential project rounds, \texttt{A/B/C} denote controlled branches within a round, and \texttt{R11} is the internal matrix ID for our \textbf{65.85M} main backbone.
+
+\section{A New Way of Thinking: Diffusion Latents Over Token-Chain CoT}\label{sec:thinking}
+\subsection{Design Philosophy: Frequency Decoupling}
+\textbf{DiffThink-ZH} decomposes generation signals by frequency and determinism so that high-frequency lexical priors never drown out sparse structural reasoning inside one small autoregressive model:
+\begin{itemize}
+  \item \textbf{Low-Frequency Semantics (Global intent, discourse structure, role backbone):} Slow-changing and sparse yet decisive for correctness; handled by \textbf{\texttt{16$\times$128 MMDiT Flow}} latent planning and \textbf{bilateral weak-side counterfactual Margin}. This high/low-frequency split was conceived independently within this project and aligns conceptually with related frequency-decoupled representation work from ByteDance.\footnote{We defer adding a formal BibTeX entry until the exact title and publication metadata are verified, avoiding any fabricated citation.}
+  \item \textbf{High-Frequency Semantics (Local syntax, wording, fluency):} Fast-changing and data-abundant; handled by the \textbf{\texttt{R11} (65.85M)} decoder with \texttt{Hard\_v2 + InfoGain@5} local filtering.
+  \item \textbf{Zero-Frequency Facts (Names, numbers, invariant knowledge):} Moved completely out of weights into deterministic \textbf{\texttt{SQLite + B0}} external memory (604/604 char-exact, 12/12 unit tests).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig0_hybrid_arch_en.pdf}
+\caption{Frequency-decoupled hybrid diffusion architecture of \textbf{DiffThink-ZH}. Dashed blocks denote the exploratory \texttt{MMDiT Flow} branch and the planned \texttt{jev + JEPA} replacement for static rules.}\label{fig:arch}
+\end{figure}
+
+\subsection{How DiffThink-ZH Differs from DeepSeek-R1 Style CoT}
+Table~\ref{tab:think_cmp} contrasts our non-CoT hybrid diffusion paradigm with explicit token-chain reasoning (\texttt{<think>} / CoT).
+
+\noindent\textbf{Why Diffusion for Slow-Thinking---Bidirectional Global Denoising:} Autoregressive decoders use \emph{unidirectional causal attention}, unable to see endings when emitting openings. Diffusion/flow matching performs \textbf{bidirectional global denoising} over the \texttt{16$\times$128} latent tensor, providing structural conditions for joint topic coordination. Early \textbf{\texttt{0029} shuffle ablation} verified that the decoder genuinely uses the latent (\texttt{with\_z=3.2244}, \texttt{gain=+0.6125 [4.25$\times$]}, \textbf{\texttt{shuf\_z\_delta=+1.1152 [3.47$\times$]}}, \texttt{eff\_rank=44.7}), and \texttt{0030} raised keyword hit rate from \textbf{0.78\% to 13.28\%} (+12.50pp, $\sim$17.0$\times$) without text bypass (\emph{supporting latent topic control, without yet claiming full causal planning}).
+
+\noindent\textbf{Three-Tier Non-CoT Thinking (Honest Scope):} ``Thinking'' in \textbf{DiffThink-ZH} combines three distinct mechanisms rather than one monolithic module: \textbf{(1) Latent diffusion slow-thinking} (\texttt{0030 MMDiT Flow $\times$ 24M}), running 20-step Heun ODE denoising on a \texttt{16$\times$128} latent tensor to settle topic vector $z$ (\emph{validated on the 24M decoder; not yet integrated onto 65.85M \texttt{R11}}); \textbf{(2) Weight-internalized fast-thinking} (\texttt{0049-C}, \texttt{65.85M}), where bilateral weak-side Margin bakes role bindings into weights so inference runs \emph{without} diffusion denoising at zero thinking tokens plus \texttt{Hard\_v2 + InfoGain@5} filtering; and \textbf{(3) Deterministic external lookup} (\texttt{SQLite + B0}, \textbf{604/604} char-exact).
+
+\begin{table}[h]
+\centering\small
+\caption{Comparison between \textbf{DiffThink-ZH} (non-CoT hybrid diffusion) and explicit token-chain reasoning (CoT / \texttt{<think>}).}\label{tab:think_cmp}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{5.2cm}p{6.6cm}}
+\toprule
+Dimension & Explicit CoT (e.g., DeepSeek-R1 / \texttt{<think>}) & \textbf{DiffThink-ZH (Non-CoT Hybrid Diffusion)} \\
+\midrule
+\textbf{Where Thinking Lives} & Visible discrete vocabulary (\texttt{<think>...</think>}) & \textbf{Continuous diffusion latent (\texttt{16$\times$128}) + external DB + weights} \\
+\textbf{Computation Style} & Sequential autoregressive token unrolling & \textbf{20-step Heun ODE denoising + deterministic lookup + reranking} \\
+\textbf{Output Token Overhead} & High (\texttt{Qwythos-9B}: \textbf{35.9--64.3$\times$}) & \textbf{Zero thinking tokens; multi-hop answered in 3--6 chars} \\
+\textbf{Exact Fact Reliability} & Parametric memory; prone to drift in long chains & \textbf{\texttt{SQLite + B0} external fill; 604/604 char-exact} \\
+\textbf{Upgrade Path} & Tightly coupled to large weights \& long-chain RL & \textbf{Pluggable modules; rules replaceable by \texttt{jev + JEPA}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{Two End-to-End ``Think $\to$ Write'' Traces:}
+\begin{enumerate}
+  \item \textbf{Slow-Thinking (System 2, Latent Diffusion)---Creative Writing (Keywords \emph{朋友 / 困难 / 帮助}):} \texttt{ConditionalMMDiTFlow} (\texttt{20.22M}, \texttt{0030}) starts from pure Gaussian noise and performs \textbf{20-step Heun ODE denoising} over a \texttt{16$\times$128} latent tensor to settle topic vector $z$ \emph{before} emitting the first character (zero text bypass); the decoder then renders fluent prose in one pass (\emph{``在生活中，我们要感恩朋友，帮助他们解决困难，帮助他们进步''}, \textbf{17.0$\times$} hit ratio). \emph{Note: currently validated on the \textbf{24.00M} decoder; porting to \textbf{65.85M R11} is next-stage integration.}
+  \item \textbf{Fast-Thinking (System 1, Weight-Internalized Intuition)---Multi-Hop Logic (\texttt{S18 / Q4}: 小枫$\to$小竹$\to$小羽):} Rather than emitting a verbose monologue, \textbf{Stage C bilateral weak-side Margin} internalizes role bindings directly into \texttt{R11} weights, and \texttt{Hard\_v2 + InfoGain@5} filters invalid self-references at inference---yielding the direct 4-character answer \textbf{``是小枫。''} with \textbf{zero thinking tokens}.
+\end{enumerate}
+
+\section{Core Finding: Adaptive Verbosity and Thinking Token Efficiency}\label{sec:length}
+Figure~\ref{fig:think_tok} visualizes the stark token-overhead gap between explicit CoT and \textbf{DiffThink-ZH}. Across the same 6 short prompts, \texttt{Qwythos-9B} (\texttt{enable\_thinking=True, max\_tokens=2048}) spent \textbf{4,470 \texttt{<think>} tokens (298.1s)} to emit only \textbf{96 final output tokens (46.6$\times$)}---including \textbf{1,005 think / 28 final (35.9$\times$)} on \texttt{Q3} and \textbf{450 think / 7 final (64.3$\times$)} on \texttt{Q4}.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig4_think_tokens_en.pdf}
+\caption{Explicit CoT (\texttt{Qwythos-9B}, \texttt{think=True}) vs.\ \textbf{DiffThink-ZH (65.85M)} thinking-token overhead across 6 identical prompts.}\label{fig:think_tok}
+\end{figure}
+
+Simultaneously, measuring exact character counts from the same \texttt{0049-C} checkpoint shows clear \textbf{task-adaptive output length} spanning \textbf{15.5$\times$} from \texttt{Q4} (4 chars) to \texttt{Q3} (62 chars), and as short as 2 chars on \texttt{S13}:
+\begin{itemize}
+  \item \textbf{Logic \& Exact Slot-Filling (2--6 chars):} \texttt{two\_hop} (\texttt{S17--S20}) averages \textbf{4.5 chars} (min 3: ``小文。'', max 6: ``在小羽手里。''); \texttt{S01/S02} are \textbf{3 chars} (``嘉雯。''/``阿哲。''); direct action \texttt{S13} is \textbf{2 chars} (``喝。'').
+  \item \textbf{Narrative Reactions (5--19 chars):} \texttt{outcome} (\texttt{S09--S12}) averages \textbf{10.2 chars} under \texttt{Hard\_v2+IG@5} (12.8 bare \texttt{Greedy}); \texttt{apologize} (\texttt{S05--S08}) averages \textbf{13.2 chars} (18.8 bare \texttt{Greedy}).
+  \item \textbf{Open-Ended Paragraph Writing (53--62 chars):} Arena \texttt{Q3} expands naturally to \textbf{62 chars}, and open prefix \texttt{Q5} expands to \textbf{53 chars}.
+\end{itemize}
+
+\noindent\textbf{Honest Mechanism \& Side Effect:} Rather than hardcoded length caps, this behavior emerges from \textbf{syntactic cue alignment between pretraining and post-training distributions}---tight question/slot endings spike EOS/period probability immediately after the target entity, while open essay prefixes sustain multi-clause continuation. The same mechanism explains the \texttt{Q1} artifact: a dangling opening quote triggered immediate closure (``啊！''), highlighting why dialogue evaluation must distinguish complete contexts from dangling punctuation.
+
+\section{Qualitative Evaluation by Capability (Verbatim Original Chinese)}\label{sec:qual}
+\subsection{Logic and Multi-Hop Entity Tracking}
+\begin{table}[h]
+\centering\scriptsize
+\caption{Role-binding and multi-hop tracking (\texttt{0043-Story} subset and three-way \texttt{Q4}; \texttt{Qwythos-9B} runs with \texttt{enable\_thinking=True, max\_tokens=2048}).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{5.4cm}p{2.4cm}p{3.9cm}p{3.6cm}}
+\toprule
+ID & \textbf{Input Prompt (Verbatim)} & \textbf{Our System (65.85M)} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think=True) \\
+\midrule
+S01 & 午休后的画室里，嘉雯把一只调色盒借给了阿哲。放学前，阿哲把调色盒还给了 & \textbf{嘉雯。} & 在午休后的画室里，嘉雯把一只调色盒借给了阿哲。 & -- \\
+S02 & 午休后的画室里，阿哲把一只调色盒借给了嘉雯。放学前，嘉雯把调色盒还给了 & \textbf{阿哲。} & 嘉雯…被调色盒的调色盒所吸引，决定给它一个温暖的家。 & -- \\
+S17 & 教室里，小枫把尺子借给了小竹。小竹又把尺子借给了小羽。现在尺子在谁手里？ & \textbf{在小羽手里。} & 小竹借给了小竹，小竹又把尺子借给了小羽。 & -- \\
+\textbf{S18 / Q4} & \textbf{教室里，小枫把尺子借给了小竹。小竹又把尺子借给了小羽。尺子原来的主人是谁？} & \textbf{是小枫。} (correct, \textbf{0 think tok}) & 尺子原来的主人是小竹。 (wrong) & \textbf{尺子原来的主人是小枫。} (correct, \textbf{450 think tok} / 29.9s; wrong ``小竹'' w/o think) \\
+S19 & 操场上，小安把足球借给了小平。小平用完还给了小安。小安又送给了小乐。最后足球属于谁？ & \textbf{属于小乐。} & 小安把足球借给了小平。 & -- \\
+S20 & 书桌旁，小文把钢笔借给了小武。小南在窗边擦桌子。下课后，小武把钢笔还给了 & \textbf{小文。} & 小文在窗边擦桌子，小武把钢笔还给了小武。 & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Continuation and Keyword-Guided Writing}
+\begin{table}[h]
+\centering\scriptsize
+\caption{Paragraph continuation, commonsense narrative, and keyword-guided writing.\textsuperscript{*}}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{4.9cm}p{4.0cm}p{3.8cm}p{3.4cm}}
+\toprule
+ID & \textbf{Input Prompt (Verbatim)} & \textbf{Our System (65.85M Hybrid)} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think=True) \\
+\midrule
+Q3 & 在成长的道路上，每个人都会遇到意想不到的困难， & 所以，我们需要勇气，要勇气承担…使自己成为坚强的人。 & …只要我们保持坚韧不拔的精神，就能够克服这些困难… & 它们可能以挫折、失败甚至自我怀疑的形式出现，但正是这些挑战教会我们如何坚持、适应，并最终找到属于自己的方向。 (\textbf{1,005 think tok} / 66.6s) \\
+Q5a & ``朋友遇到困难时，我们应该'' (\texttt{0049-C} cont.) & 向同学们讲述一些易被忽视的东西，以便同学们能够及时地补救。同时，还可以向同学请教一些大学生，他们对我有用。 (\textbf{53 chars}, verbatim drift) & 朋友是人生中不可或缺的一部分，他们帮助我们克服困难… & 朋友在困难时给予帮助，让彼此更坚强。 (\textbf{715 think tok} / 46.9s) \\
+Q5b & Keywords: 朋友 / 困难 / 帮助 (\texttt{0030 Flow $\times$ 24M}) & ``在生活中，我们要感恩朋友，帮助他们解决困难，帮助他们进步'' (\textbf{3/3 hit}) & -- & -- \\
+S03 & 雨天放学时，佩佩把折伞递给了小森。小森撑着伞走进雨里，回头对佩佩 & 说：``谢谢你！ & 雨水打在窗户上…那个雨天，那个雨天，那个雨天… & -- \\
+S10 & 周末的游泳馆里，小航在决赛中遗憾落败被淘汰。走出泳池时，小航 & 低头记下决赛要求。 & 在游泳馆里，小航在决赛中遗憾落败被淘汰。 & -- \\
+S13 & 寒冬的傍晚，爷爷咳嗽不止。小涵倒了一杯温热的梨水端到爷爷手里，让爷爷 & 喝。 & …让爷爷感到温暖。 & -- \\
+S15 & 晚饭后，妈妈累得靠在沙发上打瞌睡。小雅轻轻拿来一条毛毯， & 盖好被子。 & …在那温暖的阳光下… & -- \\
+S16 & 清晨的阳台边，一盆绿萝被风吹倒了。小铭连忙跑过去， & 扶正了小铭。\textsuperscript{*} & …伸手去摸那盆绿萝，心中充满了感激。 & -- \\
+\bottomrule
+\end{tabular}}
+\vspace{2pt}
+{\raggedright\footnotesize \textsuperscript{*}Rows \texttt{S03--S16} report default hybrid outputs (\texttt{Hard\_v2 + IG@5}) without cherry-picking; on \texttt{S16}, the selector picked an entity-swap error (bare \texttt{Greedy} gave ``扶正了花盆，并把绿萝擦干净。''). Additional \texttt{0030 MMDiT Flow} outputs (\texttt{CFG=2.5}, pure noise): \emph{梦想/坚持/未来} $\to$ ``梦想的底蕴是创新，但是，人是拼搏奋斗才有可能实现梦想''; \emph{妈妈/做饭/温暖} $\to$ ``妈妈，您辛苦了……微笑着接过衣服……妈妈我爱你''.\par}
+\end{table}
+
+\subsection{Dialogue Continuation and Zero-Frequency Exact Facts}
+Because \texttt{0049-C} has not undergone ChatML (\texttt{<|user|>/<|assistant|>}) fine-tuning, bare dangling opening quotes trigger abrupt closure. Table below shows three contextualized prompts (\texttt{C1--C3}):
+
+\begin{table}[h]
+\centering\scriptsize
+\caption{Contextualized three-way dialogue continuation (\texttt{0049-C} reports \texttt{Greedy} and \texttt{T=0.8}; \texttt{MiniMind2} and \texttt{Qwythos-9B} use native ChatML).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{4.9cm}p{3.4cm}p{3.5cm}p{3.4cm}}
+\toprule
+ID & \textbf{Input Prompt (Verbatim, with Context)} & \textbf{Our System (65.85M)} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think=True) \\
+\midrule
+C1 & 周末早晨，阳光很好。小明和小华在楼下碰面。小明说：``今天天气真好，我们去公园骑车吧！''小华笑着回答：`` & \textbf{好吧，我骑车吧！} (\texttt{T=0.8}: 好吧，去吧！) & Echoes the entire prompt verbatim & ``好啊，我也正想出去透透气呢！'' (\textbf{662 think tok} / 43.7s) \\
+C2 & 放学后，小红和小明一起走在回家的路上。小红问小明：``你最近数学考得怎么样？有没有觉得哪部分比较难？''小明想了想，说：`` & 你最近数学考得怎么样？'' (\texttt{T=0.8}: 你今年考得怎么样？''小明说：``这些都是做错了。) & 小红：我最近数学考试成绩一直不太理想… (swapped speaker) & ``我这次考得还行，不过应用题部分确实有点吃力，特别是那种需要多步推理的题目。'' (\textbf{726 think tok} / 48.5s) \\
+C3 & 下雨天，小森没有带伞。佩佩把自己的折伞借给了他。第二天早上，小森把伞还给佩佩，说：``谢谢你昨天把伞借给我，要不然我肯定淋湿了！''佩佩笑着说：`` & 谢谢你！'' (\texttt{T=0.8}: 谢谢你……) & Echoes the entire prompt (truncated) & ``别客气，看到你没淋湿我就放心啦！'' (\textbf{912 think tok} / 60.0s) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{Archived Dangling-Quote Test:} Before adding context, abrupt \texttt{Q1} (\emph{``今天天气真好，我们去公园骑车吧！''小华笑着说。``}) yielded only \emph{``啊！''} under \texttt{Greedy} (\emph{``哎呦，很危险，要骑上去！''} at \texttt{T=0.8}), and \texttt{Q2} produced \emph{``我现在不知道怎么了，哪位同学知道啦！''}. Adding context fixed \texttt{C1} immediately, while \texttt{C2/C3} expose residual pre-ChatML gaps. On \textbf{zero-frequency exact facts}, \texttt{SQLite + B0} achieves \textbf{604/604} char-exact match, \textbf{30/30} rare-char OOV fidelity, and \textbf{12/12} unit tests.
+
+\section{How It Was Trained: Deferred Pipeline, Audits, and Ablations}\label{sec:train}
+\subsection{Three-Stage Modular Pipeline and Backbone Specs}
+\begin{itemize}
+  \item \textbf{Data Layer (Strict Provenance Separation):} Pretraining and replay use 100\% pure human-written Simplified Chinese (\texttt{v11\_train: 374.6M} + \texttt{v12\_extra: 624.1M} = \textbf{998.7M unique tokens}, abbreviated as $\sim$\textbf{1.0B}). Counterfactual supervision separates rule-constructed minimal pairs (\texttt{cf\_3000}, \texttt{minimal\_1200}; disjoint name pool, zero LLM synthesis) from mined real pairs (\texttt{real\_swap\_clean: 360}, \texttt{daily\_action\_ext: 20,000}).
+  \item \textbf{Single-Module Pipeline:} \textbf{Stage A} pretraining (\texttt{300M $\to$ 600M $\to$ 1.0B} tokens, BF16, fused AdamW, \texttt{48.0--49.4k tok/s}, \texttt{5.7/8.15 GiB} VRAM); \textbf{Stage B} narrative mid-training (45\% \texttt{v10\_narr} / 35\% \texttt{v11\_narr} / 20\% \texttt{v11\_rep}); \textbf{Stage C} SFT + weak-side Margin (\textbf{2--6 min/branch}, 35\%--45\% modern replay).
+  \item \textbf{Vocab \& Backbone:} \texttt{tokenizer\_12k.json} (6,951 chars + 5,044 words + 5 special tokens; \texttt{v10\_val <UNK>=0.0016\%}, \texttt{v11\_val=0.0382\%}, \texttt{v12\_extra=0.0834\%}); \textbf{R11} uses bias-free, weight-tied \texttt{Pre-RMSNorm}, \texttt{RoPE}, \texttt{GELU FFN}, and native \texttt{SDPA}.
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\caption{Model specifications across \texttt{DiffThink-ZH} backbones and external reference \texttt{MiniMind2}.}
+\begin{tabular}{lrrr}
+\toprule
+Specification & \texttt{0028 / R01} & \textbf{\texttt{R11} (\texttt{0044b--0049})} & \texttt{MiniMind2} (Ref.) \\
+\midrule
+Parameters & 24.00M / 25.03M & \textbf{65.85M} & 104.03M (1.58$\times$) \\
+Layers / $d_{\mathrm{model}}$ / Heads & 6L / 512d / 8H & \textbf{8L / 768d / 12H} & 16L / 768d / 8H (GQA KV=2) \\
+\texttt{head\_dim} / FFN & 64 / 2048 (GELU) & \textbf{64 / 3072 (GELU)} & 96 / 2048 (SwiGLU) \\
+Norm / Pos. Encoding & Pre-RMSNorm / RoPE & \textbf{Pre-RMSNorm / RoPE} & RMSNorm / RoPE \\
+Context / Vocab & 128--256 / 10k--12k & \textbf{256 / 12,000} & 32768 / 6,400 \\
+Pretraining Corpus & Pure human ZH & \textbf{100\% pure human (1.0B)} & Open mixed + SFT/Chat \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Bilateral Weak-Side Margin Loss and Data Audits}
+For each bidirectional counterfactual pair $(x_A, y_A^+, y_A^-)$ and $(x_B, y_B^+, y_B^-)$, we compute FP32 margins $m_{i,s} = \log P(y_{i,s}^+ \mid x_{i,s}) - \log P(y_{i,s}^- \mid x_{i,s})$ and $h_s = [\delta - m_{i,s}]_+$:
+\begin{equation}
+  \mathcal{L}_{\mathrm{weak}} = 0.25 \cdot \frac{h_A + h_B}{2} + 0.75 \cdot \max(h_A, h_B), \qquad \mathcal{L} = (1 - w_m)\mathcal{L}_{\mathrm{short}} + w_m \mathcal{L}_{\mathrm{modern}} + \lambda \mathcal{L}_{\mathrm{weak}}.
+\end{equation}
+\textbf{Data Audits, Bottleneck Decomposition (\texttt{0034--0037}), and Dev Regression Benchmarks:} Prior to weight internalization, \texttt{0034--0037} decomposed generation vs.\ selection: \texttt{0034 First@1=7/40}, \texttt{Oracle@5=23/40}; \texttt{0035} single-sentence boundary raised \texttt{Oracle@5} to \textbf{36/40 (90.0\%)} (\texttt{Rule\_v1=21/40}); yet \texttt{0036 EnergyMLP} scored \textbf{86.6\%} on synthetic negatives vs.\ \textbf{15/40 (37.5\%)} blind (below zero-training \texttt{InfoGain@5=20/40}), and \texttt{0037} linear reranker tied \texttt{InfoGain} (\texttt{44/80}, \texttt{NO-GO}). This drove our pivot to \textbf{BWSM} and data audits: in \texttt{corpus\_v10\_zuowen} (200 stratified pairs), \textbf{72.0\%} are first-person ``我'' and only \textbf{1.5\%} contain two third-person named entities; across \textbf{250,000} modern articles (\texttt{0047}), natural dual-entity matches yield only \texttt{outcome=800}, \texttt{give=53}, \texttt{return=14}, \textbf{\texttt{lend=4}}, and \textbf{\texttt{apologize=3}}. Under \texttt{FORBIDDEN\_NAMES}, no name overlap was detected; because multiple rounds iterated on observed failures, we candidly classify \texttt{0040-CF / 0043-Story} as \textbf{dev regression benchmarks}, paired with public \textbf{\texttt{CLUEWSC2020\_dev}} (304 items / 196 pairs).
+
+\subsection{Scaling, Ablations, and Dual-Benchmark Results}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig1_scaling_curve_en.pdf}
+\caption{\texttt{R11 (65.85M)} scaling curve (\texttt{300M $\to$ 600M $\to$ 1.0B}): \texttt{v11\_val} perplexity drops 19.4\% (39.60 $\to$ 31.90).}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig2_ablation_0046_en.pdf}
+\caption{Round 0046 single-variable monotonic ablation (\texttt{A $\to$ B $\to$ C $\to$ D}, \texttt{seed=4600}).}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Round 0049 (\texttt{R11-1B}, bare \texttt{modern\_char\_nll=2.5572}) controlled 3-branch ablation (\texttt{seed=4810}).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrrrr}
+\toprule
+Branch & Recipe & pair & unb & mean\_sum & med\_mmin & lend & return & apologize & cross/fixed & mod\_nll & rep3 \\
+\midrule
+\textbf{B1} & Shared SFT (1,200 steps) & 16/40 & 35/40 & +5.673 & $-$4.975 & 5/8 & 4/8 & 2/8 & 13/16, 2/16 & \textbf{2.6366} & \textbf{5.03\%} \\
+\textbf{A} & Orig. B2 (800 steps, $\lambda$=0.12) & \textbf{17/40} & 35/40 & +7.032 & $-$3.906 & \textbf{7/8} & 4/8 & 2/8 & \textbf{14/16}, 3/16 & 2.6498 & 6.99\% \\
+\textbf{B} & Conserv. B2 (400, $\lambda$=0.08) & 15/40 & 35/40 & +6.229 & $-$3.609 & 5/8 & 4/8 & 2/8 & 13/16, 2/16 & 2.6404 & 6.92\% \\
+\textbf{C} & B + apol.$\le$25\% + 1,200 min.\ pairs & 16/40 & \textbf{36/40} & \textbf{+7.299} & \textbf{$-$2.317} & \textbf{7/8} & 4/8 & 1/8 & 12/16, \textbf{4/16} & 2.6439 & 6.68\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig3_pk_benchmarks_en.pdf}
+\caption{Cross-benchmark comparison: \texttt{0049-A/C} (0.63$\times$ params) vs.\ read-only \texttt{gongjy/MiniMind2} (104.03M, \texttt{float32}).}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Summary across sealed diagnostics (\texttt{0040-CF}, \texttt{0043-Story}) and public \texttt{CLUEWSC2020\_dev} (zero-shot WSC substitution).}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrcccccc}
+\toprule
+Model & Params & CF pair/unb & mean\_sum & lend & S17--S20 (G/IG) & CLUEWSC pair & auroc\_mean \\
+\midrule
+\texttt{MiniMind2} (Ref.) & 104.03M & 7/40 / 22/40 & +0.262 & 0/8 & 0/4 & \textbf{134/196 (68.4\%)} & \textbf{0.5302} \\
+\texttt{R11-1B} bare & \textbf{65.85M} & -- & -- & -- & -- & 122/196 (62.2\%) & \textbf{0.5289} \\
+\texttt{0049-B1} (SFT) & 65.85M & 16/40 / 35/40 & +5.673 & 5/8 & 4/4 / 4/4 & \textbf{123/196 (62.8\%)} & 0.5163 \\
+\texttt{0049-A} (B2) & 65.85M & \textbf{17/40} / 35/40 & +7.032 & \textbf{7/8} & 3/4 / 3/4 & 118/196 (60.2\%) & 0.5171 \\
+\textbf{\texttt{0049-C} (Fix)} & \textbf{65.85M} & 16/40 / \textbf{36/40} & \textbf{+7.299} & \textbf{7/8} & \textbf{4/4 / 4/4} & 117/196 (59.7\%) & 0.5152 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Engineering Pitfalls, Honest Limitations, and \texttt{jev + JEPA}}\label{sec:pitfalls}
+\noindent\textbf{Six Engineering Pitfalls:}
+\begin{enumerate}
+  \item \textbf{Homograph Regex Ambiguity (0039 v1):} Matching bare ``还给'' caught \textit{hái gěi}, dropping \texttt{return} precision to 64\%; fixed via strict \textit{huán} context and balanced-quote filtering.
+  \item \textbf{Silent Subtype Imbalance (0044 v1):} Hardcoding \texttt{return/give} as 100\% \texttt{fixed\_subj} dropped \texttt{return 4/8 $\to$ 0/8} and \texttt{cross 12/16 $\to$ 5/16}; restoring 50\% \texttt{cross\_name} recovered both.
+  \item \textbf{Template Saturation (0046):} All four branches hit training \texttt{rr=0.0000} by \texttt{B2@400/800}; switching to mined real entity swaps (\texttt{0047}) reactivated \texttt{rr\_real: 1.43 $\to$ 0.37}.
+  \item \textbf{Apology-Bias Bleed (0047 $\to$ 0049):} Of 360 clean mined swaps, \textbf{283 (78.6\%)} were \texttt{apologize}, bleeding ``对不起'' into S03; capping \texttt{apologize $\le$ 25\%} and adding 240 ``gratitude vs.\ apology'' pairs resolved S03.
+  \item \textbf{MPS \texttt{float16} Artifact (0045):} Running \texttt{MiniMind2} in MPS \texttt{fp16} produced garbage; re-evaluated in \texttt{float32} with explicit \texttt{attention\_mask} across three protocols.
+  \item \textbf{Early Stop-Losses (0001--0037):} Masked character diffusion repetition, lossless V2 autoencoder memorization, negative-margin frozen \texttt{BGE}, soft-latent fact injection (\texttt{hit\_B=5\%}), factual drift in point-prediction \texttt{JEPA}, and low-dimensional post-hoc reranking (\texttt{NO-GO}).
+\end{enumerate}
+
+\noindent\textbf{Four Honest Limitations:} (1) Open fluency and pre-ChatML dialogue lag 104M \texttt{MiniMind2} and 9B \texttt{Qwythos-9B}; on \texttt{CLUEWSC2020\_dev} relative to \texttt{MiniMind2} (68.4\%), \texttt{B1} trails by \textbf{5.6pp}, \texttt{bare} by \textbf{6.2pp}, \texttt{A} by \textbf{8.2pp}, and \texttt{C} by \textbf{8.7pp} (\textbf{5.6--8.7pp} range; \texttt{Qwythos-9B} not evaluated on this set); (2) \texttt{0049-C} scores \texttt{0/8} on \texttt{outcome} with minor bleed on \texttt{S05--S08}, and static \texttt{Hard\_v2} misfired on \texttt{S16} (replaceable by learned \texttt{jev + JEPA}); (3) \texttt{0030 MMDiT Flow} is validated on \textbf{24M} and not yet ported to \textbf{65.85M R11}; (4) \texttt{R11-1B} uses only \textbf{998.7M tokens (15.2 tok/param)} and a single seed (\texttt{seed=4810}) in \texttt{0049}, motivating future one-shot blind testing and multi-seed confidence intervals.
+
+\section*{Acknowledgements}
+We extend our sincere respect and gratitude to \textbf{MiniMind} (\texttt{gongjy/MiniMind2})---it gave us the confidence that \textbf{ultra-compact Chinese language models can truly be trained from scratch by independent developers}. We also warmly thank \textbf{OpenCSG} (\texttt{chinese-fineweb-edu-v2}), \textbf{BAAI} (\texttt{CCI3-HQ}), \textbf{CLUEbenchmark} (\texttt{CLUEWSC2020}), and every open-source corpus and tooling contributor whose work made our pure human pretraining and public evaluation possible.
+
+\begin{thebibliography}{9}
+\bibitem{trinh2018} Trinh, T. H., \& Le, Q. V. (2018). A Simple Method for Commonsense Reasoning. \textit{arXiv:1806.02847}.
+\bibitem{clue2020} Xu, L., et al. (2020). CLUE: A Chinese Language Understanding Evaluation Benchmark. \textit{COLING 2020}.
+\bibitem{chinchilla2022} Hoffmann, J., et al. (2022). Training Compute-Optimal Large Language Models. \textit{NeurIPS 2022}.
+\bibitem{rope2024} Su, J., et al. (2024). RoFormer: Enhanced Transformer with Rotary Position Embedding. \textit{Neurocomputing}.
+\bibitem{rmsnorm2019} Zhang, B., \& Sennrich, R. (2019). Root Mean Square Layer Normalization. \textit{NeurIPS 2019}.
+\end{thebibliography}
+
+\end{document}

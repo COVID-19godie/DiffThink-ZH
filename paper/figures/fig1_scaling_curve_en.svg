@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" font-family="Helvetica Neue, Arial, sans-serif">
+  <rect width="920" height="380" fill="#FFFFFF"/>
+  <text x="460" y="28" text-anchor="middle" font-size="16" font-weight="700" fill="#1A202C">R11 (65.85M) Pure Human Simplified Chinese Scaling Curve (0042D / 0048 / 0049)</text>
+  <g transform="translate(65, 60)">
+    <text x="175" y="0" text-anchor="middle" font-size="13" font-weight="600" fill="#2D3748">(a) Validation Perplexity on v11_val (lower is better)</text>
+    <line x1="0" y1="20" x2="350" y2="20" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="80" x2="350" y2="80" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="140" x2="350" y2="140" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="200" x2="350" y2="200" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="255" x2="350" y2="255" stroke="#4A5568" stroke-width="1.2"/>
+    <line x1="0" y1="20" x2="0" y2="255" stroke="#4A5568" stroke-width="1.2"/>
+    <text x="-8" y="24" text-anchor="end" font-size="11" fill="#4A5568">42</text>
+    <text x="-8" y="84" text-anchor="end" font-size="11" fill="#4A5568">39</text>
+    <text x="-8" y="144" text-anchor="end" font-size="11" fill="#4A5568">35</text>
+    <text x="-8" y="204" text-anchor="end" font-size="11" fill="#4A5568">32</text>
+    <polyline points="45,63.4 170,156.1 315,202.6" fill="none" stroke="#1F6FB2" stroke-width="3"/>
+    <circle cx="45" cy="63.4" r="6" fill="#1F6FB2"/>
+    <circle cx="170" cy="156.1" r="6" fill="#1F6FB2"/>
+    <circle cx="315" cy="202.6" r="6" fill="#1B9E77"/>
+    <text x="45" y="49" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">39.60</text>
+    <text x="45" y="83" text-anchor="middle" font-size="10" fill="#718096">CE 3.6789</text>
+    <text x="170" y="142" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">34.47</text>
+    <text x="170" y="176" text-anchor="middle" font-size="10" fill="#718096">CE 3.5401</text>
+    <text x="315" y="188" text-anchor="middle" font-size="11" font-weight="700" fill="#1B9E77">31.90</text>
+    <text x="315" y="222" text-anchor="middle" font-size="10" fill="#1B9E77">CE 3.4626</text>
+    <rect x="206" y="228" width="126" height="21" rx="4" fill="#E6F4EE"/>
+    <text x="269" y="242" text-anchor="middle" font-size="11" font-weight="700" fill="#1B9E77">-19.4% PPL Overall</text>
+    <text x="45" y="274" text-anchor="middle" font-size="11" fill="#2D3748">300M</text>
+    <text x="45" y="289" text-anchor="middle" font-size="9.5" fill="#718096">4.6 tok/p</text>
+    <text x="170" y="274" text-anchor="middle" font-size="11" fill="#2D3748">600M</text>
+    <text x="170" y="289" text-anchor="middle" font-size="9.5" fill="#718096">9.1 tok/p</text>
+    <text x="315" y="274" text-anchor="middle" font-size="11" fill="#2D3748">1,000M</text>
+    <text x="315" y="289" text-anchor="middle" font-size="9.5" fill="#718096">15.2 tok/p</text>
+  </g>
+  <g transform="translate(505, 60)">
+    <text x="175" y="0" text-anchor="middle" font-size="13" font-weight="600" fill="#2D3748">(b) Modern ZH Character NLL (200 val docs)</text>
+    <line x1="0" y1="20" x2="350" y2="20" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="90" x2="350" y2="90" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="160" x2="350" y2="160" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="255" x2="350" y2="255" stroke="#4A5568" stroke-width="1.2"/>
+    <line x1="0" y1="20" x2="0" y2="255" stroke="#4A5568" stroke-width="1.2"/>
+    <text x="-8" y="24" text-anchor="end" font-size="11" fill="#4A5568">2.88</text>
+    <text x="-8" y="94" text-anchor="end" font-size="11" fill="#4A5568">2.76</text>
+    <text x="-8" y="164" text-anchor="end" font-size="11" fill="#4A5568">2.64</text>
+    <text x="-8" y="234" text-anchor="end" font-size="11" fill="#4A5568">2.52</text>
+    <polyline points="45,64.5 170,121.1 315,158.7" fill="none" stroke="#D95F02" stroke-width="2.6" stroke-dasharray="6,4"/>
+    <polyline points="45,110.6 170,174.4 315,209.6" fill="none" stroke="#1B9E77" stroke-width="3"/>
+    <polygon points="45,58 51,69 39,69" fill="#D95F02"/>
+    <polygon points="170,114 176,125 164,125" fill="#D95F02"/>
+    <polygon points="315,152 321,163 309,163" fill="#D95F02"/>
+    <rect x="39" y="105" width="12" height="12" fill="#1B9E77"/>
+    <rect x="164" y="168" width="12" height="12" fill="#1B9E77"/>
+    <rect x="309" y="204" width="12" height="12" fill="#1B9E77"/>
+    <text x="45" y="51" text-anchor="middle" font-size="10.5" font-weight="700" fill="#D95F02">2.8042</text>
+    <text x="170" y="108" text-anchor="middle" font-size="10.5" font-weight="700" fill="#D95F02">2.7080</text>
+    <text x="315" y="146" text-anchor="middle" font-size="10.5" font-weight="700" fill="#D95F02">2.6439</text>
+    <text x="45" y="133" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1B9E77">2.7258</text>
+    <text x="170" y="197" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1B9E77">2.6172</text>
+    <text x="315" y="232" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1B9E77">2.5572</text>
+    <line x1="125" y1="30" x2="153" y2="30" stroke="#1B9E77" stroke-width="3"/>
+    <text x="159" y="34" font-size="10.5" fill="#2D3748">Bare Base</text>
+    <line x1="220" y1="30" x2="248" y2="30" stroke="#D95F02" stroke-width="2.5" stroke-dasharray="5,3"/>
+    <text x="254" y="34" font-size="10.5" fill="#2D3748">Post-Trained</text>
+    <text x="45" y="274" text-anchor="middle" font-size="11" fill="#2D3748">300M</text>
+    <text x="170" y="274" text-anchor="middle" font-size="11" fill="#2D3748">600M</text>
+    <text x="315" y="274" text-anchor="middle" font-size="11" fill="#2D3748">1,000M</text>
+  </g>
+</svg>

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 350" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif">
+  <rect width="920" height="350" fill="#FFFFFF"/>
+  <text x="460" y="28" text-anchor="middle" font-size="16" font-weight="700" fill="#1A202C">Round 0046 单变量递增消融：四步严格单调改善（R11 / 0043A, seed=4600）</text>
+
+  <!-- Panel (a): mean_sum -->
+  <g transform="translate(65, 62)">
+    <text x="175" y="0" text-anchor="middle" font-size="13" font-weight="600" fill="#2D3748">(a) 双向总边际 mean_sum（越高越好 ↑）</text>
+    <line x1="0" y1="220" x2="350" y2="220" stroke="#4A5568" stroke-width="1.2"/>
+    <line x1="0" y1="168" x2="350" y2="168" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="116" x2="350" y2="116" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="64" x2="350" y2="64" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <!-- scale: 0..8 -> 220..20 (25px per unit) -->
+    <rect x="28"  y="73.8" width="52" height="146.2" rx="3" fill="#94A3B8"/>
+    <rect x="110" y="60.5" width="52" height="159.5" rx="3" fill="#60A5FA"/>
+    <rect x="192" y="53.8" width="52" height="166.2" rx="3" fill="#2563EB"/>
+    <rect x="274" y="42.2" width="52" height="177.8" rx="3" fill="#1F6FB2"/>
+    <text x="54"  y="67" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">+5.847</text>
+    <text x="136" y="54" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">+6.379</text>
+    <text x="218" y="47" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">+6.650</text>
+    <text x="300" y="35" text-anchor="middle" font-size="11" font-weight="700" fill="#1F6FB2">+7.112</text>
+    <text x="54"  y="238" text-anchor="middle" font-size="10.5" fill="#2D3748">A 基线</text>
+    <text x="136" y="238" text-anchor="middle" font-size="10.5" fill="#2D3748">B +cf=3k</text>
+    <text x="218" y="238" text-anchor="middle" font-size="10.5" fill="#2D3748">C +δ/λ</text>
+    <text x="300" y="238" text-anchor="middle" font-size="10.5" fill="#2D3748">D +动作20k</text>
+  </g>
+
+  <!-- Panel (b): median_mmin -->
+  <g transform="translate(505, 62)">
+    <text x="175" y="0" text-anchor="middle" font-size="13" font-weight="600" fill="#2D3748">(b) 弱侧中位边际 median_mmin（越接近 0 越好 ↑）</text>
+    <line x1="0" y1="30" x2="350" y2="30" stroke="#2D3748" stroke-width="1.4"/>
+    <line x1="0" y1="100" x2="350" y2="100" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <line x1="0" y1="170" x2="350" y2="170" stroke="#E2E8F0" stroke-dasharray="4,4"/>
+    <text x="-8" y="34" text-anchor="end" font-size="11" fill="#2D3748">0</text>
+    <text x="-8" y="104" text-anchor="end" font-size="11" fill="#4A5568">-2</text>
+    <text x="-8" y="174" text-anchor="end" font-size="11" fill="#4A5568">-4</text>
+    <!-- scale: 0 at y=30, 35px per unit downward -->
+    <rect x="28"  y="30" width="52" height="171.6" rx="3" fill="#94A3B8"/>
+    <rect x="110" y="30" width="52" height="148.6" rx="3" fill="#F59E0B"/>
+    <rect x="192" y="30" width="52" height="132.3" rx="3" fill="#D97706"/>
+    <rect x="274" y="30" width="52" height="99.8"  rx="3" fill="#1B9E77"/>
+    <text x="54"  y="218" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">-4.904</text>
+    <text x="136" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">-4.247</text>
+    <text x="218" y="179" text-anchor="middle" font-size="11" font-weight="700" fill="#1A202C">-3.781</text>
+    <text x="300" y="147" text-anchor="middle" font-size="11" font-weight="700" fill="#1B9E77">-2.852 (+2.05)</text>
+    <text x="54"  y="246" text-anchor="middle" font-size="10.5" fill="#2D3748">A 基线</text>
+    <text x="136" y="246" text-anchor="middle" font-size="10.5" fill="#2D3748">B +cf=3k</text>
+    <text x="218" y="246" text-anchor="middle" font-size="10.5" fill="#2D3748">C +δ/λ</text>
+    <text x="300" y="246" text-anchor="middle" font-size="10.5" fill="#2D3748">D +动作20k</text>
+  </g>
+</svg>

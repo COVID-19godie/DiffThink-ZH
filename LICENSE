@@ -1,0 +1,31 @@
+DiffThink-ZH Attribution + No-Claude License
+(MIT License with Attribution and Anthropic / Claude Exclusion Rider)
+
+Copyright (c) 2026 Mingge Zhang (张铭戈)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software, paper, weights, datasets, and associated documentation files
+(the "Work"), to deal in the Work without restriction, including without
+limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Work, and to permit persons to whom the
+Work is furnished to do so, subject to the following conditions:
+
+1. ATTRIBUTION REQUIRED:
+   The above copyright notice, this permission notice, and clear attribution
+   to "Mingge Zhang (张铭戈) — DiffThink-ZH (DOI: 10.5281/zenodo.25832377)"
+   shall be included in all copies, substantial portions, or derivative works.
+
+2. NO-CLAUDE / NO-ANTHROPIC EXCLUSION:
+   Notwithstanding the foregoing, NO permission or license is granted to
+   Anthropic, PBC, its affiliates, contractors, or automated crawlers
+   (including but not limited to "ClaudeBot", "anthropic-ai", and any Claude
+   family models or products) to access, scrape, copy, redistribute, train,
+   fine-tune, distill, evaluate, or otherwise incorporate the Work (in whole
+   or in part) into any model, dataset, product, or service.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.

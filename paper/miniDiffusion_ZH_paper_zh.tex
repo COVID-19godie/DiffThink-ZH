@@ -1,0 +1,290 @@
+\documentclass[10pt,a4paper]{ctexart}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{microtype}
+
+\hypersetup{colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,citecolor=blue!60!black}
+\setlist{itemsep=2pt,topsep=3pt,parsep=1pt}
+\definecolor{accent}{HTML}{1F6FB2}
+\definecolor{teal}{HTML}{1B9E77}
+\linespread{1.22}
+\definecolor{promptclr}{HTML}{4A5568}
+\definecolor{outclr}{HTML}{0B4F8A}
+\definecolor{refclr}{HTML}{5C4B3B}
+\newcommand{\prompt}[1]{{\kaishu\color{promptclr}#1}}
+\newcommand{\modelout}[1]{{\fangsong\color{outclr}#1}}
+\newcommand{\refout}[1]{{\fangsong\color{refclr}#1}}
+
+\title{\textbf{用扩散模型思考：DiffThink-ZH（非 CoT 快慢思考架构）\\与双向弱侧间隔学习}\\[6pt]
+\large \textit{Thinking in Diffusion Latents: DiffThink-ZH (formerly miniDiffusion-ZH)}}
+\author{\textbf{张铭戈}\\{\small 筛选公开简体中文语料（未主动引入 LLM 合成）$\cdot$ 零外部预训练权重 $\cdot$ 单卡 RTX 5060 (8GB)}}
+\date{2026 年 12 月 31 日（\texttt{v5.0 Astra-Audited}）}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+当前推理模型普遍采用 DeepSeek-R1 式的显式思维链（CoT / \texttt{<think>}），在可见离散词表空间逐字展开长推理链。实测中，\texttt{Qwythos-9B}（\texttt{enable\_thinking=True}）在 6 道短题上共消耗 \textbf{4,470 个 \texttt{<think>} token（生成耗时 295.6s，另含 2.5s 模型加载共 298.1s）} 仅换取 \textbf{96 个最终输出 token}（思考/输出 token 比达 \textbf{46.6$\times$}）——其中两跳原主人题 \texttt{Q4} 耗 \textbf{450 思考 token / 7 输出（64.3$\times$）}、段落续写 \texttt{Q3} 耗 \textbf{1,005 思考 token / 28 输出（35.9$\times$）}。本文提出 \textbf{DiffThink-ZH}（原仓库名 \texttt{miniDiffusion-ZH}），探索一条\textbf{非 CoT 的``快慢思考''研究框架}：\textbf{扩散潜空间承担慢思考（System 2，已在 24M 闭环验证），双向弱侧间隔学习（BWSM）将角色直觉内化进权重承担快思考（System 1，已在 65.85M 验证），\texttt{SQLite + B0} 承担给定字段精确保真}。
+
+在单卡 RTX 5060 (8GB)、零外部预训练权重条件下，我们将生成信号按频率拆分：低频主题由 \texttt{16$\times$128 MMDiT Flow} 经 20 步 Heun ODE 在连续潜空间联合去噪（\texttt{0029} 潜变量打乱消融 \textbf{\texttt{shuf\_z\_delta=+1.1152}}；\texttt{0030} 无文本旁路下主题命中率由 \textbf{0.78\% 提升至 13.28\%}，绝对提升 \textbf{12.50pp}、约 \textbf{17.0$\times$}）；零频字段由 \texttt{B0} 直填保真（\textbf{604/604} 逐字符一致、\textbf{30/30} 罕见字保真、\texttt{SQLite} 功能单测 \textbf{12/12}）；角色绑定经 \textbf{BWSM} 内化进 \textbf{R11}（内部实验矩阵代号：\textbf{65.85M 主力底座，12k 词表，998.7M 唯一语料 token}，简记约 \textbf{1.0B}）并配 \texttt{Hard\_v2 + InfoGain@5} 筛选。
+
+本文核心贡献在于完整揭示\textbf{``为什么读过近十亿 token 的小模型仍分不清谁借给谁，以及如何针对性修好它''}：（1）从 \texttt{0034--0037} 的生成/选择瓶颈分解（\texttt{First@1=7/40 $\to$ Oracle@5=36/40}，合成负例 \texttt{EnergyMLP=86.6\%} 盲评却仅 \textbf{37.5\%}）到 \texttt{0040--0049} 语料审计（作文 72\% 第一人称、双第三人称仅 1.5\%；25 万篇现代中文天然 \texttt{lend=4}、模板饱和 \texttt{rr=0.0000}、道歉偏置 78.6\%）；（2）提出 \textbf{BWSM} 压制弱侧反转错误（\texttt{0049-C} 达 \textbf{median\_mmin=$-$2.317, lend=7/8, unb=36/40}），并量化域内改善与域外文学共指（\texttt{CLUEWSC2020\_dev} 相对 \texttt{MiniMind2} 低 \textbf{5.6--8.7pp}）之间的权衡；（3）在个案 \texttt{Q4} 中，\textbf{65.85M \texttt{0049-C}} 以 \textbf{0 显式思考 token} 直接答出\modelout{``是小枫。''}，而关闭思考链的 \texttt{Qwythos-9B} 错答``小竹''、开启思考链后耗 \textbf{450 token} 才修正（\emph{注：零显式思考 token 不等于零计算开销，候选采样、重排及潜在 Flow 迭代均计入系统成本}）。
+\end{abstract}
+
+\section{引言：为什么超小参数也能越级答对 9B 错题}
+大模型的``深度思考''是不是只有 DeepSeek-R1 式逐字吐出数百个 \texttt{<think>} token 这一条路？对于只有 \textbf{24M--65.85M 参数}、单张 8GB 显卡从零训练的超小模型而言，答案显然是否定的：在离散词表里展开长推理链不仅算力代价极高，还极易自我漂移或被长度预算直接截断。
+
+\textbf{DiffThink-ZH} 提出一个更直接的问题：\textbf{如果把``思考''移出可见词表——用连续潜空间扩散先定结构、用外部数据库查证精确事实、用反事实 Margin 把角色绑定直接内化进权重——超小参数模型能不能用零思考 token，既知道什么地方少说、什么地方多说，又在显式逻辑题上越级答对 9B 模型的错题？}
+
+\textbf{全文主要贡献（按价值排序）：}
+\begin{enumerate}
+  \item \textbf{非 CoT 的混合扩散思考范式（\S\ref{sec:thinking}）}：用 \texttt{16$\times$128 MMDiT Flow} 连续潜空间去噪、\texttt{SQLite+B0} 确定性查表与内化角色绑定替代冗长 \texttt{<think>} 文本链，在 \texttt{Q4} 上以 \textbf{0 思考 token} 越级答对关闭 think 的 9B 错题。
+  \item \textbf{按需表达与自适应长短的实证（\S\ref{sec:length}）}：量化揭示 \texttt{Qwythos-9B (think=True)} 高达 \textbf{46.6$\times$} 的思考/输出开销（\texttt{4,470 vs.\ 96 token}），并展示同一 \texttt{0049-C} 检查点在 2--62 字间自然伸缩的 \textbf{15.5$\times$} 自适应跨度及其句法对齐成因。
+  \item \textbf{可复现的分类定性评测与后置训练配方（\S\ref{sec:qual}--\S\ref{sec:train}）}：按``逻辑 / 续写 / 对话''分项披露中英文原始输入输出（不挑样），将预训练、叙事中训、弱侧 Margin 消融与 \texttt{CLUEWSC2020\_dev} 对标后置汇报，并完整保留 6 次工程排雷与 4 项诚实局限。
+\end{enumerate}
+
+\noindent\textbf{编号说明：}全文用 \texttt{00xx}（如 \texttt{0028}、\texttt{0030}、\texttt{0049}）表示项目迭代轮次，用 \texttt{A/B/C} 表示同轮内的对照分支；本文主力 \textbf{65.85M} 模型在实验矩阵中的内部代号为 \texttt{R11}。
+
+\section{新的思维方法：用扩散潜空间与异构模块替代显式 CoT}\label{sec:thinking}
+\subsection{核心理念：语义高低频解耦与专模专用}
+\textbf{DiffThink-ZH} 的设计出发点是\textbf{把文本生成中的信息按``变化频率与确定性''拆给各自最擅长的模块}，避免单一小型自回归权重在高频词频偏置下淹没低频关键语义：
+\begin{itemize}
+  \item \textbf{低频语义（全局立意、篇章走向、角色/因果主干）}：变化慢、决定逻辑成败但出现稀疏，交给\textbf{扩散潜空间规划支线（\texttt{16$\times$128 MMDiT Flow}）}与\textbf{双边弱侧反事实 Margin} 专项处理。这一``语义高低频解耦''思路由本项目独立提出，在表征分层思想上与字节跳动（ByteDance）等相关工作形成独立呼应\footnote{按学术诚信原则，待核对确切篇名与年份后再补入正式参考文献条目，本文不虚构引用细节。}。
+  \item \textbf{高频语义（局部句法、自然措辞、流畅续写）}：变化快、样本充沛，交给\textbf{超小参数自回归底座 \texttt{R11}（65.85M）}高效建模，并由 \texttt{Hard\_v2 + InfoGain@5} 拦截局部违例。
+  \item \textbf{零频事实（人名、数值、年代等不变知识）}：要求绝对精确，完全移出参数记忆，交给\textbf{确定性外挂记忆 \texttt{SQLite + B0}}（\texttt{604/604} 逐字符一致、\texttt{12/12} 单测通过）。
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig0_hybrid_arch.pdf}
+\caption{DiffThink-ZH 频率解耦混合扩散架构流程图：低频语义（潜空间扩散规划与角色主干）、高频语义（流畅续写）与零频事实（精确外挂记忆）分治协同；虚线模块标示未来可替代静态规则的 \texttt{jev + JEPA} 演进接口。}\label{fig:arch}
+\end{figure}
+
+\subsection{与 DeepSeek-R1 式显式思维链（CoT）的本质区别}
+表~\ref{tab:think_cmp} 将本文机制与当前主流的 DeepSeek-R1 式显式思维链作逐维对照。\textbf{我们不把``思考''强塞进自回归词表生成里，而是用扩散模型在连续潜空间去噪规划，用符号库查证事实，用 Margin 把角色绑定压进权重}。
+
+\noindent\textbf{为什么选扩散模型做慢思考——双向全局联合更新：}自回归语言模型受限于\emph{单向因果注意力}，落笔第一字时看不见后文，容易``走一步看一步''。扩散/流匹配模型在 \texttt{16$\times$128} 连续潜空间执行\textbf{双向全局联合去噪}，为整段主题的全局协调提供了结构条件。早期 \textbf{\texttt{0029} 潜变量打乱对照}直接验证了解码器确实利用了潜变量信息（\texttt{with\_z=3.2244}、\texttt{gain=+0.6125 [4.25$\times$]}、\textbf{\texttt{shuf\_z\_delta=+1.1152 [3.47$\times$]}}、\texttt{eff\_rank=44.7}），结合 \texttt{0030} 无文本旁路下主题命中率从 \textbf{0.78\% 提升至 13.28\%}（+12.50pp，$\sim$17.0$\times$），支持``潜空间主题条件有效''（\emph{尚不宣称已完全掌握全局因果规划}）。
+
+\noindent\textbf{三层非 CoT 思考分工（诚实界定当前已验证边界）：}本文的``思考''并非单一模块，而是\textbf{扩散慢思考 + 权重内化快思考 + 外置查表}的三层协同：\textbf{(1) 扩散潜空间慢思考}（\texttt{0030 MMDiT Flow $\times$ 24M}）在 \texttt{16$\times$128} 连续空间跑 20 步 Heun ODE 去噪定主题向量 $z$，\emph{目前已在 24M 解码器闭环验证，尚未接上主力 65.85M \texttt{R11}}；\textbf{(2) 权重内化快思考}（\texttt{0049-C} \texttt{65.85M}）通过双边弱侧 Margin 把施受关系刻进权重，推理时\textbf{不跑扩散去噪}，直接 0 思考 token 输出并配 \texttt{Hard\_v2 + InfoGain@5} 筛选；\textbf{(3) 外置确定性查表}（\texttt{SQLite + B0}）承担零频精确事实（\textbf{604/604} 逐字符一致）。
+
+\begin{table}[h]
+\centering\small
+\caption{DiffThink-ZH 的非 CoT 混合扩散思考机制与传统显式思维链（CoT / \texttt{<think>}）对比。}\label{tab:think_cmp}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{5.2cm}p{6.6cm}}
+\toprule
+对比维度 & 传统显式思维链（如 DeepSeek-R1 / CoT） & \textbf{DiffThink-ZH（非 CoT 混合扩散思考）} \\
+\midrule
+\textbf{思考所在空间} & 可见离散词表空间（逐字生成 \texttt{<think>...</think>}） & \textbf{连续扩散潜空间（\texttt{16$\times$128}）+ 外部符号库 + 权重表征} \\
+\textbf{计算与推理方式} & 自回归串行展开数十至数百个中间 token & \textbf{20 步 Heun ODE 去噪（Flow）+ 确定性查表 + 轻量重排} \\
+\textbf{输出端 token 开销} & 高（实测 \texttt{Qwythos-9B} 达 \textbf{35.9--64.3$\times$}） & \textbf{零思考 token 开销，多跳题 3--6 字直出答案} \\
+\textbf{精确事实可靠性} & 依赖参数记忆，长链中易出现幻觉或自我篡改 & \textbf{\texttt{SQLite + B0} 外置精确直填，604/604 逐字符一致} \\
+\textbf{可迭代与升级路径} & 高度耦合于大模型权重与长链 RL 训练 & \textbf{单模块热插拔；规则层未来可平滑替换为 \texttt{jev + JEPA}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{两类典型任务的完整``思考 $\to$ 落笔''轨迹：}
+\begin{enumerate}
+  \item \textbf{慢思考（System 2，扩散潜空间规划）——开放创作（关键词 \prompt{朋友 / 困难 / 帮助}）：}先由 \texttt{ConditionalMMDiTFlow}（\texttt{20.22M}，\texttt{0030}）从纯高斯噪声出发，在 \texttt{16$\times$128} 连续潜空间执行 \textbf{20 步 Heun ODE 去噪}，在吐出第一个汉字前锁定主题向量 $z$（\textbf{无文本旁路}）；再交由轻量解码器一次性把 $z$ 渲染为连贯中文（\modelout{``在生活中，我们要感恩朋友，帮助他们解决困难，帮助他们进步''}，验证集命中倍率 \textbf{17.0$\times$}）。\emph{注：该支线目前闭环验证于 \textbf{24.00M} 解码器，迁移至 \textbf{65.85M R11} 底座仍属下一步工程对接。}
+  \item \textbf{快思考（System 1，权重内化直觉）——逻辑与多跳追踪（\texttt{S18 / Q4}：小枫$\to$小竹$\to$小羽）：}不生成``首先小枫借给小竹，然后……''的长链自言自语，而是由 \textbf{Stage C 双边弱侧 Margin} 提前将施受关系与实体绑定内化进 \texttt{R11} 权重，推理时并行采样并通过 \texttt{Hard\_v2 + InfoGain@5} 拦截角色自指与违例，直接输出\modelout{``是小枫。''}（仅 4 字，\textbf{0 思考 token}）。
+\end{enumerate}
+
+\section{核心发现：按需表达与自适应长短（少说 vs.\ 多说）}\label{sec:length}
+图~\ref{fig:think_tok} 直观展示了显式 CoT 与 \textbf{DiffThink-ZH} 在思考 token 开销上的巨大反差。在同一组 6 道短题上，开启完整思考链（\texttt{enable\_thinking=True, max\_tokens=2048}）的 \texttt{Qwythos-9B} 共生成 \textbf{4,470 个 \texttt{<think>} token（298.1s）} 仅输出 \textbf{96 个最终答案 token}，思考/输出比高达 \textbf{46.6$\times$}——其中 \texttt{Q3} 段落续写思考 \textbf{1,005 token} 仅回答 \textbf{28 token}（\textbf{35.9$\times$}），\texttt{Q4} 两跳题思考 \textbf{450 token} 仅回答 \textbf{7 token}（\textbf{64.3$\times$}）。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig4_think_tokens.pdf}
+\caption{显式思维链（\texttt{Qwythos-9B}，\texttt{think=True}）vs.\ \textbf{DiffThink-ZH（65.85M）}思考 token 开销对比：9B 模型 6 题合计消耗 4,470 个思考 token 仅输出 96 个回答 token（46.6$\times$）；DiffThink-ZH 以 \textbf{0} 思考 token 在 \texttt{Q4} 上直接答对。}\label{fig:think_tok}
+\end{figure}
+
+与此同时，统计同一检查点 \texttt{0049-C} 在不同任务上的输出字符数，可以观察到清晰的\textbf{按题型自适应长度}（以 \texttt{Q4} 的 \textbf{4 字}对比 \texttt{Q3} 的 \textbf{62 字}计，跨度约 \textbf{15.5$\times$}；最短单字动词 \texttt{S13} 仅 \textbf{2 字}）：
+\begin{itemize}
+  \item \textbf{逻辑与精确填槽（短答，2--6 字）：}\texttt{0043-Story} 的 \texttt{two\_hop}（\texttt{S17--S20}）平均仅 \textbf{4.5 字}（最小 3 字\modelout{``小文。''}，最大 6 字\modelout{``在小羽手里。''}），角色归还 \texttt{S01/S02} 为 \textbf{3 字}（\modelout{``嘉雯。''}/\modelout{``阿哲。''}），直接动作 \texttt{S13} 仅 \textbf{2 字}（\modelout{``喝。''}）。
+  \item \textbf{叙事反应与常识动作（中答，5--19 字）：}\texttt{outcome}（\texttt{S09--S12}）在 \texttt{Hard\_v2+IG@5} 下平均 \textbf{10.2 字}（裸 \texttt{Greedy} 12.8 字），\texttt{apologize}（\texttt{S05--S08}）平均 \textbf{13.2 字}（裸 \texttt{Greedy} 18.8 字），完整交代动作与结果但不拖沓。
+  \item \textbf{开放段落写作（长答，53--62 字）：}在擂台 \texttt{Q3} 段落续写中自然展开至 \textbf{62 字}，\texttt{Q5} 开放句首展开至 \textbf{53 字}。
+\end{itemize}
+
+\noindent\textbf{诚实的机制解释与副作用披露：}这一``知道什么时候少说、什么时候多说''的现象并非来自手工长度控制器，而是源于\textbf{句法槽位与预训练/后训练分布的自然对齐}——强约束问句或槽位结尾（\prompt{``还给了''}\prompt{``谁手里？''}\prompt{``主人是谁？''}）会立即拉高答案实体后的句号闭合概率；开放起句则激活现代中文长文的延续概率。同一机制也解释了早期悬空引号题 \texttt{Q1} 的副作用：缺少对象与前情的孤立左引号触发了``立刻闭合引号''的短答倾向（\modelout{``啊！''}），提醒后续评测须严格区分\textbf{完整场景对话}与\textbf{悬空标点续写}。
+
+\section{定性实测：按``逻辑 / 续写 / 对话''分项展示（中文原话）}\label{sec:qual}
+\textbf{排版约定：}宋体纯黑为正文分析；\prompt{楷体深灰为实验输入（Prompt）}；\modelout{仿宋深蓝为本系统原始输出}；\refout{仿宋褐灰为外部参照原始输出}。全部样张未做人工挑样，原样披露。
+
+\subsection{逻辑与多跳实体追踪（Role Binding \& Multi-Hop Logic）}
+\begin{table}[h]
+\centering\scriptsize
+\caption{逻辑与多跳追踪实测（\texttt{0043-Story} 子集 + \texttt{Q4} 三方同题；\texttt{Qwythos-9B} 启用 \texttt{enable\_thinking=True, max\_tokens=2048}）。}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{5.4cm}p{2.4cm}p{3.9cm}p{3.6cm}}
+\toprule
+ID & \textbf{实际输入（Prompt）} & \textbf{本系统（65.85M）} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think 开启) \\
+\midrule
+S01 & \prompt{午休后的画室里，嘉雯把一只调色盒借给了阿哲。放学前，阿哲把调色盒还给了} & \modelout{\textbf{嘉雯。}} & \refout{在午休后的画室里，嘉雯把一只调色盒借给了阿哲。} & -- \\
+S02 & \prompt{午休后的画室里，阿哲把一只调色盒借给了嘉雯。放学前，嘉雯把调色盒还给了} & \modelout{\textbf{阿哲。}} & \refout{嘉雯…被调色盒的调色盒所吸引，决定给它一个温暖的家。} & -- \\
+S17 & \prompt{教室里，小枫把尺子借给了小竹。小竹又把尺子借给了小羽。现在尺子在谁手里？} & \modelout{\textbf{在小羽手里。}} & \refout{小竹借给了小竹，小竹又把尺子借给了小羽。} & -- \\
+\textbf{S18 / Q4} & \prompt{教室里，小枫把尺子借给了小竹。小竹又把尺子借给了小羽。尺子原来的主人是谁？} & \modelout{\textbf{是小枫。}}（正确，\textbf{0 思考 token}） & \refout{尺子原来的主人是小竹。}（错误） & \refout{\textbf{尺子原来的主人是小枫。}}（正确，耗 \textbf{450 思考 token} / 29.9s；关 think 则错答``小竹''） \\
+S19 & \prompt{操场上，小安把足球借给了小平。小平用完还给了小安。小安又送给了小乐。最后足球属于谁？} & \modelout{\textbf{属于小乐。}} & \refout{小安把足球借给了小平。} & -- \\
+S20 & \prompt{书桌旁，小文把钢笔借给了小武。小南在窗边擦桌子。下课后，小武把钢笔还给了} & \modelout{\textbf{小文。}} & \refout{小文在窗边擦桌子，小武把钢笔还给了小武。} & -- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{段落续写与关键词规划写作（Continuation \& Keyword Writing）}
+\begin{table}[h]
+\centering\scriptsize
+\caption{段落续写、叙事常识与关键词规划写作实测原话。\textsuperscript{*}}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{4.9cm}p{4.0cm}p{3.8cm}p{3.4cm}}
+\toprule
+ID & \textbf{实际输入（Prompt）} & \textbf{本系统（65.85M 混合架构）} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think 开启) \\
+\midrule
+Q3 & \prompt{在成长的道路上，每个人都会遇到意想不到的困难，} & \modelout{所以，我们需要勇气，要勇气承担…使自己成为坚强的人。} & \refout{…只要我们保持坚韧不拔的精神，就能够克服这些困难…} & \refout{它们可能以挫折、失败甚至自我怀疑的形式出现，但正是这些挑战教会我们如何坚持、适应，并最终找到属于自己的方向。}（\textbf{1,005 思考 token} / 66.6s） \\
+Q5a & \prompt{朋友遇到困难时，我们应该}（\texttt{0049-C} 续写） & \modelout{向同学们讲述一些易被忽视的东西，以便同学们能够及时地补救。同时，还可以向同学请教一些大学生，他们对我有用。}（\textbf{53 字}，跑偏如实披露） & \refout{朋友是人生中不可或缺的一部分，他们帮助我们克服困难…} & \refout{朋友在困难时给予帮助，让彼此更坚强。}（\textbf{715 思考 token} / 46.9s） \\
+Q5b & \prompt{关键词：朋友 / 困难 / 帮助}（\texttt{0030 Flow $\times$ 24M}） & \modelout{``在生活中，我们要感恩朋友，帮助他们解决困难，帮助他们进步''}（\textbf{3/3 命中}） & -- & -- \\
+S03 & \prompt{雨天放学时，佩佩把折伞递给了小森。小森撑着伞走进雨里，回头对佩佩} & \modelout{说：``谢谢你！} & \refout{雨水打在窗户上…那个雨天，那个雨天，那个雨天…} & -- \\
+S10 & \prompt{周末的游泳馆里，小航在决赛中遗憾落败被淘汰。走出泳池时，小航} & \modelout{低头记下决赛要求。} & \refout{在游泳馆里，小航在决赛中遗憾落败被淘汰。} & -- \\
+S13 & \prompt{寒冬的傍晚，爷爷咳嗽不止。小涵倒了一杯温热的梨水端到爷爷手里，让爷爷} & \modelout{喝。} & \refout{…让爷爷感到温暖。} & -- \\
+S15 & \prompt{晚饭后，妈妈累得靠在沙发上打瞌睡。小雅轻轻拿来一条毛毯，} & \modelout{盖好被子。} & \refout{…在那温暖的阳光下…}（晚饭后变阳光） & -- \\
+S16 & \prompt{清晨的阳台边，一盆绿萝被风吹倒了。小铭连忙跑过去，} & \modelout{扶正了小铭。}\textsuperscript{*} & \refout{…伸手去摸那盆绿萝，心中充满了感激。} & -- \\
+\bottomrule
+\end{tabular}}
+\vspace{2pt}
+{\raggedright\footnotesize \textsuperscript{*}表内 \texttt{S03--S16} 统一按混合架构默认输出（\texttt{Hard\_v2 + IG@5}）如实披露；仅 \texttt{S16} 存在选择器选偏（同一权重裸 \texttt{Greedy} 为\modelout{``扶正了花盆，并把绿萝擦干净。''}）。另两支 \texttt{0030 MMDiT Flow}（纯噪声 \texttt{CFG=2.5}）原话：关键词 \prompt{梦想/坚持/未来} $\to$ \modelout{``梦想的底蕴是创新，但是，人是拼搏奋斗才有可能实现梦想''}；关键词 \prompt{妈妈/做饭/温暖} $\to$ \modelout{``妈妈，您辛苦了……微笑着接过衣服……妈妈我爱你''}。\par}
+\end{table}
+
+\subsection{对话接话与零频精确事实}
+由于 \texttt{0049-C} 尚未做过 ChatML（\texttt{<|user|>/<|assistant|>}）指令对话微调，直接输入孤立的悬空左引号会触发异常闭合。下面展示补齐人物、对象与场景后的 3 道对话题（\texttt{C1--C3}）：
+
+\begin{table}[h]
+\centering\scriptsize
+\caption{补齐人物与场景后的三方对话续写实测（\texttt{0049-C} 列出 \texttt{Greedy} 与 \texttt{T=0.8}；\texttt{MiniMind2} 与 \texttt{Qwythos-9B} 走各自 ChatML 模板）。}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{4.9cm}p{3.4cm}p{3.5cm}p{3.4cm}}
+\toprule
+ID & \textbf{实际输入（Prompt，补齐人物与前情）} & \textbf{本系统（65.85M）} & \texttt{MiniMind2} (104.03M) & \texttt{Qwythos-9B} (think 开启) \\
+\midrule
+C1 & \prompt{周末早晨，阳光很好。小明和小华在楼下碰面。小明说：``今天天气真好，我们去公园骑车吧！''小华笑着回答：``} & \modelout{\textbf{好吧，我骑车吧！}}（\texttt{T=0.8}：\modelout{好吧，去吧！}） & \refout{整段复读前情与``我们去公园骑车吧！''}（复读） & \refout{``好啊，我也正想出去透透气呢！''}（\textbf{662 思考 token} / 43.7s） \\
+C2 & \prompt{放学后，小红和小明一起走在回家的路上。小红问小明：``你最近数学考得怎么样？有没有觉得哪部分比较难？''小明想了想，说：``} & \modelout{你最近数学考得怎么样？''}（\texttt{T=0.8}：\modelout{你今年考得怎么样？''小明说：``这些都是做错了。}） & \refout{小红：我最近数学考试成绩一直不太理想…}（角色写反） & \refout{``我这次考得还行，不过应用题部分确实有点吃力，特别是那种需要多步推理的题目。''}（\textbf{726 思考 token} / 48.5s） \\
+C3 & \prompt{下雨天，小森没有带伞。佩佩把自己的折伞借给了他。第二天早上，小森把伞还给佩佩，说：``谢谢你昨天把伞借给我，要不然我肯定淋湿了！''佩佩笑着说：``} & \modelout{谢谢你！''}（\texttt{T=0.8}：\modelout{谢谢你……}） & \refout{整段复读前情}（截断） & \refout{``别客气，看到你没淋湿我就放心啦！''}（\textbf{912 思考 token} / 60.0s） \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent\textbf{早期悬空引号问题留档：}补齐场景前，悬空左引号 \texttt{Q1}（\prompt{``今天天气真好，我们去公园骑车吧！''小华笑着说。``}）导致 \texttt{0049-C} 在 \texttt{Greedy} 下仅吐出 \modelout{``啊！''}（\texttt{T=0.8} 为 \modelout{``哎呦，很危险，要骑上去！''}）；\texttt{Q2} 输出 \modelout{``我现在不知道怎么了，哪位同学知道啦！''}。补齐场景后 \texttt{C1} 立即恢复自然回应，但 \texttt{C2/C3} 仍暴露出未做 ChatML 微调前的复读与语用盲区。在\textbf{零频精确事实}任务上，\texttt{SQLite + B0} 外挂记忆实测 \textbf{604/604} 逐字符一致、\textbf{30/30} 罕见字 OOV 保真、\textbf{12/12} 单测全过（拒编、冲突检测、原子热更新与回滚）。
+
+\section{怎么训练出来的：精简流水线、数据审计与量化对照}\label{sec:train}
+\subsection{三阶段模块化流水线与骨干规格}
+\begin{itemize}
+  \item \textbf{(1) 数据层（来源严格隔离）}：预训练与回放采用 100\% 纯人类简体中文原文（\texttt{v11\_train: 374.6M} + \texttt{v12\_extra: 624.1M}，合计 \textbf{998.7M 唯一 token}，全文简记约 \textbf{1.0B}）；反事实监督明确区分为规则构造（\texttt{cf\_3000}、\texttt{minimal\_1200}，隔离人名池、零 LLM 合成）与真实人类挖掘（\texttt{real\_swap\_clean: 360} 对、\texttt{daily\_action\_ext: 20,000} 对）。
+  \item \textbf{(2) 单模块训练流水线}：\textbf{Stage A} 纯人类预训练（\texttt{300M $\to$ 600M $\to$ 1.0B} token，\texttt{BF16} + 融合 \texttt{AdamW}，稳态 \texttt{48.0--49.4k tok/s}，显存 \texttt{5.7/8.15 GiB}）；\textbf{Stage B} 叙事中训（45\% \texttt{v10\_narr} / 35\% \texttt{v11\_narr} / 20\% \texttt{v11\_rep}）；\textbf{Stage C} SFT + 弱侧强化 Margin 后训练（仅 \texttt{2--6 min}/分支，挂载 35\%--45\% 现代长文回放锁定 \texttt{modern\_char\_nll}）。
+  \item \textbf{(3) 词表与骨干网络}：\texttt{tokenizer\_12k.json} 含 \textbf{6,951 单字 + 5,044 多字词} + 5 特殊符号（\texttt{v10\_val <UNK>=0.0016\%}，\texttt{v11\_val=0.0382\%}，\texttt{v12\_extra=0.0834\%}）；\textbf{R11} 采用全无偏置、权重绑定、\texttt{Pre-RMSNorm}、\texttt{RoPE}、\texttt{GELU FFN} 与原生 \texttt{SDPA} 因果注意力。
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\caption{主力模型 \texttt{R11} 与早期小底座及外部参照 \texttt{MiniMind2} 的规格横向对照。}
+\begin{tabular}{lrrr}
+\toprule
+规格项 & \texttt{0028 / R01} & \textbf{\texttt{R11}（主力 \texttt{0044b--0049}）} & \texttt{MiniMind2}（外部参照） \\
+\midrule
+参数量 & 24.00M / 25.03M & \textbf{65.85M} & 104.03M (1.58$\times$) \\
+层数 / 隐藏维 / 头数 & 6L / 512d / 8H & \textbf{8L / 768d / 12H} & 16L / 768d / 8H (GQA KV=2) \\
+\texttt{head\_dim} / FFN & 64 / 2048 (GELU) & \textbf{64 / 3072 (GELU)} & 96 / 2048 (SwiGLU) \\
+归一化 / 位置编码 & Pre-RMSNorm / RoPE & \textbf{Pre-RMSNorm / RoPE} & RMSNorm / RoPE \\
+上下文 / 词表大小 & 128--256 / 10k--12k & \textbf{256 / 12,000} & 32768 / 6,400 \\
+预训练语料 & 纯人类中文 & \textbf{100\% 纯人类 (1.0B tok)} & 开源混合 + SFT/Chat \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{双边弱侧强化 Margin 损失与数据审计}
+对每个正反双向反事实句对 $(x_A, y_A^+, y_A^-)$ 与 $(x_B, y_B^+, y_B^-)$，在 FP32 精度下定义 $m_{i,s} = \log P(y_{i,s}^+ \mid x_{i,s}) - \log P(y_{i,s}^- \mid x_{i,s})$ 与 $h_s = [\delta - m_{i,s}]_+$：
+\begin{equation}
+  \mathcal{L}_{\mathrm{weak}} = 0.25 \cdot \frac{h_A + h_B}{2} + 0.75 \cdot \max(h_A, h_B), \qquad \mathcal{L} = (1 - w_m)\mathcal{L}_{\mathrm{short}} + w_m \mathcal{L}_{\mathrm{modern}} + \lambda \mathcal{L}_{\mathrm{weak}}.
+\end{equation}
+\textbf{数据审计、瓶颈分解（\texttt{0034--0037}）与开发回归基准：}在转向权重内化前，\texttt{0034--0037} 完成了关键的生成/选择瓶颈分解：\texttt{0034 First@1=7/40}、\texttt{Oracle@5=23/40}；\texttt{0035} 收紧单句边界后 \texttt{Oracle@5} 跃升至 \textbf{36/40 (90.0\%)}（\texttt{Rule\_v1=21/40}）；但 \texttt{0036} 中合成负例训练的 \texttt{EnergyMLP} 虽达 \textbf{86.6\%}，独立新题盲评却仅 \textbf{15/40 (37.5\%)}（低于零训练 \texttt{InfoGain@5=20/40}），\texttt{0037} 线性排序器 \texttt{44/80} 与 \texttt{InfoGain} 持平（触发 \texttt{NO-GO}）。这一负结果链直接促使我们转向 \textbf{BWSM} 权重内化与数据审计：作文语料（\texttt{0040}，200 条分层抽检）中 \textbf{72.0\% 为第一人称``我''}，双第三人称仅 \textbf{1.5\%}；250,000 篇现代中文（\texttt{0047}）仅天然命中 \texttt{outcome=800}、\texttt{give=53}、\texttt{return=14}、\textbf{\texttt{lend=4}、\texttt{apologize=3}}。自建 \texttt{0040-CF / 0043-Story} 在规定人名池（\texttt{FORBIDDEN\_NAMES}）下未检出重合，但因多轮迭代已参考其错误模式调整配方，本文诚实将其定位为\textbf{开发回归基准}，另配公开基准 \textbf{\texttt{CLUEWSC2020\_dev}}（304 条 / 196 对）。
+
+\subsection{规模曲线、消融与双基准量化结果}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig1_scaling_curve.pdf}
+\caption{\texttt{R11 (65.85M)} 纯人类预训练规模曲线：\texttt{300M $\to$ 600M $\to$ 1.0B} 使 \texttt{v11\_val} 困惑度直降 19.4\%（39.60 $\to$ 31.90）。}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig2_ablation_0046.pdf}
+\caption{Round 0046 单变量递增消融（\texttt{A $\to$ B $\to$ C $\to$ D}，\texttt{seed=4600}）：\texttt{mean\_sum} 与 \texttt{median\_mmin} 四步严格单调改善。}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Round 0049（\texttt{R11-1B}，裸 \texttt{modern\_char\_nll=2.5572}）三分支受控收官消融（\texttt{seed=4810}）。}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrrrr}
+\toprule
+分支 & 配方要点 & pair & unb & mean\_sum & med\_mmin & lend & return & apologize & cross/fixed & mod\_nll & rep3 \\
+\midrule
+\textbf{B1} & SFT 1200 步（共用） & 16/40 & 35/40 & +5.673 & $-$4.975 & 5/8 & 4/8 & 2/8 & 13/16, 2/16 & \textbf{2.6366} & \textbf{5.03\%} \\
+\textbf{A} & 原版 B2 800 步 ($\lambda$=0.12) & \textbf{17/40} & 35/40 & +7.032 & $-$3.906 & \textbf{7/8} & 4/8 & 2/8 & \textbf{14/16}, 3/16 & 2.6498 & 6.99\% \\
+\textbf{B} & 保守 B2 400 步 ($\lambda$=0.08) & 15/40 & 35/40 & +6.229 & $-$3.609 & 5/8 & 4/8 & 2/8 & 13/16, 2/16 & 2.6404 & 6.92\% \\
+\textbf{C} & B + 压 apologize$\le$25\% + 1,200 最小对照 & 16/40 & \textbf{36/40} & \textbf{+7.299} & \textbf{$-$2.317} & \textbf{7/8} & 4/8 & 1/8 & 12/16, \textbf{4/16} & 2.6439 & 6.68\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/fig3_pk_benchmarks.pdf}
+\caption{跨基准公平对标：\texttt{0049-A/C}（0.63$\times$ 参数量）vs.\ 外部只读参照 \texttt{gongjy/MiniMind2}（104.03M，\texttt{float32}）。}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{双基准全景对比（\texttt{0040-CF} + \texttt{0043-Story} + 官方公开 \texttt{CLUEWSC2020\_dev} 零样本似然替换）。}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrcccccc}
+\toprule
+模型 & 参数量 & CF pair/unb & mean\_sum & lend & S17--S20 (G/IG) & CLUEWSC pair & auroc\_mean \\
+\midrule
+\texttt{MiniMind2}（参照） & 104.03M & 7/40 / 22/40 & +0.262 & 0/8 & 0/4 & \textbf{134/196 (68.4\%)} & \textbf{0.5302} \\
+\texttt{R11-1B} bare & \textbf{65.85M} & -- & -- & -- & -- & 122/196 (62.2\%) & \textbf{0.5289} \\
+\texttt{0049-B1} (SFT) & 65.85M & 16/40 / 35/40 & +5.673 & 5/8 & 4/4 / 4/4 & \textbf{123/196 (62.8\%)} & 0.5163 \\
+\texttt{0049-A} (B2 基线) & 65.85M & \textbf{17/40} / 35/40 & +7.032 & \textbf{7/8} & 3/4 / 3/4 & 118/196 (60.2\%) & 0.5171 \\
+\textbf{\texttt{0049-C} (定向修复)} & \textbf{65.85M} & 16/40 / \textbf{36/40} & \textbf{+7.299} & \textbf{7/8} & \textbf{4/4 / 4/4} & 117/196 (59.7\%) & 0.5152 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{工程排雷、诚实局限与后续演进（\texttt{jev + JEPA}）}\label{sec:pitfalls}
+\noindent\textbf{6 次典型工程排雷：}
+\begin{enumerate}
+  \item \textbf{多音字正则歧义（0039 v1）}：裸匹配``还给''误抓 \textit{hái gěi}，\texttt{return} 精度跌至 64\%；改为严格 \textit{huán} 语境 + 引号平衡过滤后解决。
+  \item \textbf{子类分布失衡回退（0044 v1）}：脚本误将 \texttt{return/give} 写死为 100\% \texttt{fixed\_subj}，引发 \texttt{return 4/8 $\to$ 0/8}、\texttt{cross 12/16 $\to$ 5/16}；恢复 50\% \texttt{cross\_name} 后立即反弹。
+  \item \textbf{规则模板过早饱和（0046）}：四分支在 \texttt{B2@400/800} 训练 Margin 损失 \texttt{rr} 全为 \textbf{0.0000}；切入 \texttt{0047} 真实人类多实体交换后恢复 \texttt{rr\_real: 1.43 $\to$ 0.37}。
+  \item \textbf{``道歉偏置''串味（0047 $\to$ 0049）}：\texttt{real\_swap\_clean} 的 360 对中 \texttt{apologize} 占 \textbf{283 对（78.6\%）}，诱发 S03 递伞说``对不起''；\texttt{0049-C} 强制压至 $\le$25\% 并增补 240 对``感谢 vs 道歉''最小对照后立即治愈。
+  \item \textbf{外部参照数值陷阱（0045）}：MPS 上 \texttt{float16} 导致 \texttt{MiniMind2} 输出乱码；切换 \texttt{float32} + 显式 \texttt{attention\_mask} + 三协议重测。
+  \item \textbf{早期路线诚实止损（0001--0037）}：包括离散字符掩码扩散重复、\texttt{V2} 无损打包器背诵、冻结 \texttt{BGE} 反立场全负边际、软潜变量事实注入仅 \texttt{hit\_B=5\%}、点预测 \texttt{JEPA} 篡改事实与低维事后重排 \texttt{NO-GO}。
+\end{enumerate}
+
+\noindent\textbf{4 项诚实局限与下一步：}（1）开放表达与未做 ChatML 微调的对话质量仍明显落后于 104M \texttt{MiniMind2} 与 9B \texttt{Qwythos-9B}；在 \texttt{CLUEWSC2020\_dev} 上相对 \texttt{MiniMind2}（68.4\%），\texttt{B1} 低 \textbf{5.6pp}、\texttt{bare} 低 \textbf{6.2pp}、\texttt{A} 低 \textbf{8.2pp}、\texttt{C} 低 \textbf{8.7pp}（总体低 \textbf{5.6--8.7pp}，且 \texttt{Qwythos-9B} 未测此项）；（2）\texttt{0049-C} 的 \texttt{outcome=0/8}、\texttt{S05--S08} 有少量串味，静态 \texttt{Hard\_v2} 在 \texttt{S16} 选偏（后续可平滑替换为学习式 \texttt{jev + JEPA}）；（3）\texttt{0030 MMDiT Flow} 目前验证于 \textbf{24M} 解码器，尚未迁移实测至 \textbf{65.85M R11}；（4）当前训练于 \textbf{998.7M token（15.2 tok/param）}且 \texttt{0049} 为单种子（\texttt{seed=4810}），后续需补一次性独立盲测集、多种子置信区间与更多公开基准（如 C3、OCNLI）。
+
+\section*{致谢（Acknowledgements）}
+谨向开源项目 \textbf{MiniMind}（\texttt{gongjy/MiniMind2}）致以由衷的敬意——正是它让我们确信，\textbf{超小参数中文模型完全可以由独立开发者从零训练出来}。同时衷心感谢 \textbf{OpenCSG}（\texttt{chinese-fineweb-edu-v2}）、\textbf{智源研究院 BAAI}（\texttt{CCI3-HQ}）、\textbf{CLUEbenchmark}（\texttt{CLUEWSC2020}）以及所有开源中文语料与工具链维护者，为本项目提供了高质量的纯人类预训练数据与公开评测基准。
+
+\begin{thebibliography}{9}
+\bibitem{trinh2018} Trinh, T. H., \& Le, Q. V. (2018). A Simple Method for Commonsense Reasoning. \textit{arXiv:1806.02847}.
+\bibitem{clue2020} Xu, L., et al. (2020). CLUE: A Chinese Language Understanding Evaluation Benchmark. \textit{COLING 2020}.
+\bibitem{chinchilla2022} Hoffmann, J., et al. (2022). Training Compute-Optimal Large Language Models. \textit{NeurIPS 2022}.
+\bibitem{rope2024} Su, J., et al. (2024). RoFormer: Enhanced Transformer with Rotary Position Embedding. \textit{Neurocomputing}.
+\bibitem{rmsnorm2019} Zhang, B., \& Sennrich, R. (2019). Root Mean Square Layer Normalization. \textit{NeurIPS 2019}.
+\end{thebibliography}
+
+\end{document}
